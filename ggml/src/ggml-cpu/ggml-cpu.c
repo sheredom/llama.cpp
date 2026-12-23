@@ -1730,6 +1730,11 @@ static void ggml_compute_forward_mul_mat_id_scale(
     }
 }
 
+#ifdef GGML_CPU_HOT_EXPERT_CUDA
+extern int hot_cache_dispatch(const void * src0_data, size_t nb02, int K, int M, const void * src1_data, int ne11, size_t nb11, const int32_t * ids, int n_ids);
+extern void hot_cache_finish(void * dst_data, size_t nb1);
+#endif
+
 static void ggml_compute_forward_mul_mat_id(
         const struct ggml_compute_params * params,
               struct ggml_tensor * dst) {
@@ -1833,10 +1838,19 @@ static void ggml_compute_forward_mul_mat_id(
     if (ith == 0) {
         // initialize matrix_row_counts
         memset(matrix_row_counts, 0, n_as*sizeof(int64_t));
+#ifdef GGML_CPU_HOT_EXPERT_CUDA
+        int hot_mask = 0;
+        if (ids->ne[1] == 1 && type == GGML_TYPE_IQ2_XXS && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32 && ids->nb[0] == sizeof(int32_t)) {
+            hot_mask = hot_cache_dispatch(src0->data, nb02, (int)ne00, (int)ne01, src1->data, (int)ne11, nb11, (const int32_t *)ids->data, n_ids);
+        }
+#endif
 
         // group rows by src0 matrix
         for (int64_t iid1 = 0; iid1 < ids->ne[1]; ++iid1) {
             for (int id = 0; id < n_ids; ++id) {
+#ifdef GGML_CPU_HOT_EXPERT_CUDA
+                if (hot_mask & (1 << id)) continue;
+#endif
                 const int32_t i02 = *(const int32_t *) ((const char *) ids->data + iid1*ids->nb[1] + id*ids->nb[0]);
 
                 GGML_ASSERT(i02 == -1 || (i02 >= 0 && i02 < n_as));
@@ -1926,6 +1940,12 @@ static void ggml_compute_forward_mul_mat_id(
         }
     }
 
+#ifdef GGML_CPU_HOT_EXPERT_CUDA
+    if (ith == 0 && ids->ne[1] == 1 && type == GGML_TYPE_IQ2_XXS && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32) {
+        hot_cache_finish(dst->data, nb1);
+    }
+    ggml_barrier(params->threadpool);
+#endif
     ggml_compute_forward_mul_mat_id_scale(params, dst);
 }
 
